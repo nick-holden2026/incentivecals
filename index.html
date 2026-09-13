@@ -225,6 +225,7 @@ footer {
 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
 <input type="text" placeholder="Search sales, products, customers..." oninput="document.getElementById('tableSearch').value=this.value; handleSearchInput();">
 </div>
+<span class="sparkle-text" style="font-size:0.82rem; white-space:nowrap;">Made by Clay</span>
 <div class="actions">
 <button class="icon-btn" onclick="resetDashboard()" title="Reset Dashboard & Clear All Data" style="color:#FF7A59;">
 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
@@ -501,11 +502,8 @@ Parse &amp; Import
 </table>
 </div>
 </div>
+</div>
 </main>
-
-<footer>
-    <span class="sparkle-text">Made by Clay</span>
-</footer>
 
 <script>
 /* ========== STATE ========== */
@@ -600,6 +598,12 @@ function addRow(kw, product, project, name, status){
 function removeRow(id){
     entries = entries.filter(e => e.id !== id);
     renderRows(); calculate(); updateActivity();
+}
+// Removes any existing entries for a project ID. Used so re-pasting/re-uploading the
+// same project (accidentally twice, or as a corrected re-export) replaces its old
+// entries instead of adding duplicates on top of them.
+function removeEntriesForProject(projectId){
+    entries = entries.filter(e => e.project !== projectId);
 }
 function renderRows(){
     const body = document.getElementById('entryBody');
@@ -1062,8 +1066,12 @@ function parsePaste(){
     
     const crmRecords = parseCRMTable(lines) || parseCRMBlocks(lines);
     if(crmRecords){
-        let added = 0, newProducts = 0;
+        let added = 0, newProducts = 0, updatedProjects = 0;
         crmRecords.forEach(r => {
+            const alreadyExists = entries.some(e => e.project === r.id);
+            removeEntriesForProject(r.id);
+            if(alreadyExists) updatedProjects++;
+
             if(r.solarKW > 0){
                 const res = ensureProduct(r.solarProd, 'std');
                 if(res.created) newProducts++;
@@ -1078,7 +1086,7 @@ function parsePaste(){
             }
         });
         renderProducts(); renderRows(); calculate(); updateActivity();
-        status.textContent = `✔ Recognized ${crmRecords.length} CRM rows → added ${added} sale lines`;
+        status.textContent = `✔ Recognized ${crmRecords.length} CRM rows → added ${added} sale lines` + (updatedProjects ? ` — ${updatedProjects} project${updatedProjects===1?'':'s'} replaced existing data (no duplicates).` : '');
         status.className = 'paste-status success';
     } else {
         const {added, newProducts} = parseSimpleLines(lines);
@@ -1156,10 +1164,15 @@ function handleFileUpload() {
         try {
             const data = new Uint8Array(e.target.result);
             const workbook = XLSX.read(data, {type: 'array'});
-            const firstSheetName = workbook.SheetNames[0];
-            const worksheet = workbook.Sheets[firstSheetName];
-            // header:1 -> raw array-of-arrays, ignoring whatever the header row says.
-            const rows = XLSX.utils.sheet_to_json(worksheet, {header: 1, defval: ''});
+            // Read every sheet, not just the first — a workbook may have multiple tabs
+            // (e.g. one per month or one per team) and all of them should be imported.
+            let rows = [];
+            let sheetsWithData = 0;
+            workbook.SheetNames.forEach(name => {
+                const worksheet = workbook.Sheets[name];
+                const sheetRows = XLSX.utils.sheet_to_json(worksheet, {header: 1, defval: ''});
+                if(sheetRows.length > 0){ sheetsWithData++; rows = rows.concat(sheetRows); }
+            });
             if (rows.length === 0) {
                 statusLabel.style.color = "var(--error)";
                 statusLabel.innerText = "File is empty.";
@@ -1171,8 +1184,12 @@ function handleFileUpload() {
                 statusLabel.innerText = "Could not recognize any rows — expected a Project ID (starting with letters+digits, e.g. SA12345) and a \"X kW + Y kW\" cell in each row.";
                 return;
             }
-            let added = 0, newProducts = 0;
+            let added = 0, newProducts = 0, updatedProjects = 0;
             records.forEach(r => {
+                const alreadyExists = entries.some(e => e.project === r.id);
+                removeEntriesForProject(r.id);
+                if(alreadyExists) updatedProjects++;
+
                 if(r.solarKW > 0){
                     const res = ensureProduct(r.solarProd, 'std');
                     if(res.created) newProducts++;
@@ -1187,7 +1204,7 @@ function handleFileUpload() {
                 }
             });
             statusLabel.style.color = "var(--success)";
-            statusLabel.innerText = `Success! Recognized ${records.length} rows → added ${added} sale lines` + (newProducts ? ` (${newProducts} new products added).` : '.');
+            statusLabel.innerText = `Success! Read ${sheetsWithData} sheet${sheetsWithData===1?'':'s'}, recognized ${records.length} rows → added ${added} sale lines` + (newProducts ? ` (${newProducts} new products added).` : '.') + (updatedProjects ? ` ${updatedProjects} project${updatedProjects===1?'':'s'} replaced existing data (no duplicates).` : '');
             fileInput.value = "";
             renderProducts(); renderRows(); calculate(); updateActivity();
         } catch (error) {
